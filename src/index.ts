@@ -1,71 +1,135 @@
 import { DurableObject } from "cloudflare:workers";
 
-/**
- * Welcome to Cloudflare Workers! This is your first Durable Objects application.
- *
- * - Run `npm run dev` in your terminal to start a development server
- * - Open a browser tab at http://localhost:8787/ to see your Durable Object in action
- * - Run `npm run deploy` to publish your application
- *
- * Bind resources to your worker in `wrangler.jsonc`. After adding bindings, a type definition for the
- * `Env` object can be regenerated with `npm run cf-typegen`.
- *
- * Learn more at https://developers.cloudflare.com/durable-objects
- */
 
-/** A Durable Object's behavior is defined in an exported Javascript class */
+
+// ======================================
+// DURABLE OBJECT
+// ======================================
+
 export class MyDurableObject extends DurableObject<Env> {
-	/**
-	 * The constructor is invoked once upon creation of the Durable Object, i.e. the first call to
-	 * 	`DurableObjectStub::get` for a given identifier (no-op constructors can be omitted)
-	 *
-	 * @param ctx - The interface for interacting with Durable Object state
-	 * @param env - The interface to reference bindings declared in wrangler.jsonc
-	 */
+
+	clients: WebSocket[] = [];
+
+	latestData = {
+		height: 100
+	};
+
+
+
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 	}
 
-	/**
-	 * The Durable Object exposes an RPC method sayHello which will be invoked when a Durable
-	 *  Object instance receives a request from a Worker via the same method invocation on the stub
-	 *
-	 * @returns The greeting to be sent back to the Worker
-	 */
-	async sayHello(): Promise<string> {
-		let result = this.ctx.storage.sql
-			.exec("SELECT 'Hello, World!' as greeting")
-			.one() as { greeting: string };
-		return result.greeting;
+
+
+	async fetch(request: Request): Promise<Response> {
+
+		const url = new URL(request.url);
+
+
+
+		// ==========================
+		// WEBSOCKET CLIENT
+		// ==========================
+
+		if (url.pathname === "/ws") {
+
+			const pair = new WebSocketPair();
+
+			const client = pair[0];
+			const server = pair[1];
+
+			server.accept();
+
+			this.clients.push(server);
+
+
+
+			// kirim data terakhir
+			server.send(
+				JSON.stringify(this.latestData)
+			);
+
+
+
+			server.addEventListener("close", () => {
+
+				this.clients =
+					this.clients.filter(
+						c => c !== server
+					);
+			});
+
+
+
+			return new Response(null, {
+				status: 101,
+				webSocket: client
+			});
+		}
+
+
+
+		// ==========================
+		// UPDATE DATA DARI ESP32
+		// ==========================
+
+		if (url.pathname === "/update") {
+
+			const data = await request.json();
+
+			this.latestData = data as any;
+
+
+
+			// broadcast ke semua client
+			for (const client of this.clients) {
+
+				try {
+
+					client.send(
+						JSON.stringify(data)
+					);
+
+				} catch (e) {}
+			}
+
+
+
+			return Response.json({
+				success: true
+			});
+		}
+
+
+
+		return new Response(
+			"Wave Monitor Active"
+		);
 	}
 }
 
+
+
+// ======================================
+// MAIN WORKER
+// ======================================
+
 export default {
-	/**
-	 * This is the standard fetch handler for a Cloudflare Worker
-	 *
-	 * @param request - The request submitted to the Worker from the client
-	 * @param env - The interface to reference bindings declared in wrangler.jsonc
-	 * @param ctx - The execution context of the Worker
-	 * @returns The response to be sent back to the client
-	 */
-	async fetch(request, env, ctx): Promise<Response> {
-		// Create a `DurableObjectId` for an instance of the `MyDurableObject`
-		// class. The name of class is used to identify the Durable Object.
-		// Requests from all Workers to the instance named
-		// will go to a single globally unique Durable Object instance.
-		const id: DurableObjectId = env.MY_DURABLE_OBJECT.idFromName(
-			new URL(request.url).pathname,
-		);
 
-		// Create a stub to open a communication channel with the Durable
-		// Object instance.
-		const stub = env.MY_DURABLE_OBJECT.get(id);
+	async fetch(
+		request: Request,
+		env: Env
+	): Promise<Response> {
 
-		// Call the `sayHello()` RPC method on the stub to invoke the method on
-		// the remote Durable Object instance
-		const greeting = await stub.sayHello();
+		const id =
+			env.MY_DURABLE_OBJECT
+			.idFromName("main");
 
-		return new Response(greeting);
+		const stub =
+			env.MY_DURABLE_OBJECT
+			.get(id);
+
+		return stub.fetch(request);
 	},
 } satisfies ExportedHandler<Env>;
